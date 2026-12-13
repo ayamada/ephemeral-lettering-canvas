@@ -4,238 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createRenderer, makeStyle, waitForFonts } from "../src/index.mjs";
-
-const defaultContextProps = () => ({
-  textAlign: "start",
-  textBaseline: "alphabetic",
-  fillStyle: "#000",
-  strokeStyle: "#000",
-  lineWidth: 1,
-  lineCap: "butt",
-  lineJoin: "miter",
-  miterLimit: 10,
-  lineDashOffset: 0,
-  lineDash: [],
-  shadowColor: "rgba(0, 0, 0, 0)",
-  shadowBlur: 0,
-  shadowOffsetX: 0,
-  shadowOffsetY: 0,
-  globalAlpha: 1,
-  globalCompositeOperation: "source-over",
-  filter: "none",
-  imageSmoothingEnabled: true,
-  direction: "inherit",
-  fontKerning: "auto",
-  fontStretch: "normal",
-  fontVariantCaps: "normal",
-  textRendering: "auto",
-  letterSpacing: "0px",
-  wordSpacing: "0px",
-});
-
-const makeFakeCanvasEnv = ({
-  inkTop = 10,
-  inkBottom = 20,
-  failImageData = false,
-  strictFont = false,
-  singleton = false,
-} = {}) => {
-  const canvases = [];
-  const snapshots = new WeakMap();
-  let getImageDataCalls = 0;
-  let createCount = 0;
-  let shared = null;
-
-  const makeCanvas = (initialWidth, initialHeight) => {
-    const state = {
-      width: initialWidth,
-      height: initialHeight,
-      calls: [],
-      measureFonts: [],
-    };
-    let fontValue = "10px sans-serif";
-    const ctx = {
-      ...defaultContextProps(),
-      measureText(text) {
-        state.measureFonts.push(this.font);
-        const match = /([\d.]+)px/.exec(this.font);
-        const fontSize = match ? Number(match[1]) : 10;
-        return { width: String(text).length * fontSize * 0.5 };
-      },
-      fillText(text, x, y, maxWidth) {
-        const call = {
-          op: "fill",
-          text,
-          x,
-          y,
-          maxWidth,
-          font: this.font,
-          textAlign: this.textAlign,
-          textBaseline: this.textBaseline,
-          fillStyle: this.fillStyle,
-          globalAlpha: this.globalAlpha,
-          shadowOffsetX: this.shadowOffsetX,
-          shadowOffsetY: this.shadowOffsetY,
-          shadowBlur: this.shadowBlur,
-        };
-        state.calls.push(call);
-      },
-      strokeText(text, x, y, maxWidth) {
-        const call = {
-          op: "stroke",
-          text,
-          x,
-          y,
-          maxWidth,
-          font: this.font,
-          textAlign: this.textAlign,
-          textBaseline: this.textBaseline,
-          strokeStyle: this.strokeStyle,
-          lineWidth: this.lineWidth,
-          globalAlpha: this.globalAlpha,
-          shadowOffsetX: this.shadowOffsetX,
-          shadowOffsetY: this.shadowOffsetY,
-          shadowBlur: this.shadowBlur,
-        };
-        state.calls.push(call);
-      },
-      clearRect(x, y, width, height) {
-        state.calls.push({ op: "clearRect", x, y, width, height });
-      },
-      save() {
-        const props = defaultContextProps();
-        for (const key of Object.keys(props)) { props[key] = ctx[key] }
-        props.font = ctx.font;
-        const stack = snapshots.get(ctx) ?? [];
-        stack.push(props);
-        snapshots.set(ctx, stack);
-        state.calls.push({ op: "save" });
-      },
-      restore() {
-        const stack = snapshots.get(ctx) ?? [];
-        const props = stack.pop();
-        if (props) { Object.assign(ctx, props) }
-        state.calls.push({ op: "restore" });
-      },
-      setLineDash(value) { ctx.lineDash = [...value] },
-      getImageData(x, y, width, height) {
-        getImageDataCalls += 1;
-        if (failImageData) { throw new Error("getImageData is unavailable") }
-        const data = new Uint8ClampedArray(width * height * 4);
-        const firstRow = 1 + inkTop;
-        const lastRow = height - 2 - inkBottom;
-        for (let row = Math.max(0, firstRow); row <= Math.min(height - 1, lastRow); row += 1) {
-          for (let col = 0; col < width; col += 1) {
-            data[(row * width + col) * 4 + 3] = 255;
-          }
-        }
-        return { width, height, data };
-      },
-    };
-
-    Object.defineProperty(ctx, "font", {
-      get: () => fontValue,
-      set: (value) => {
-        if (!strictFont || !value.includes("pxpx")) { fontValue = value }
-      },
-    });
-
-    const resetProps = () => {
-      Object.assign(ctx, defaultContextProps());
-      ctx.font = "10px sans-serif";
-      ctx.lineDash = [];
-    };
-
-    const canvas = {};
-    Object.defineProperties(canvas, {
-      width: {
-        get: () => state.width,
-        set: (value) => {
-          state.width = value;
-          resetProps();
-          state.calls.push({ op: "resize", width: value, height: state.height });
-        },
-      },
-      height: {
-        get: () => state.height,
-        set: (value) => {
-          state.height = value;
-          resetProps();
-          state.calls.push({ op: "resize", width: state.width, height: value });
-        },
-      },
-    });
-    canvas.getContext = (type) => (type === "2d" ? ctx : null);
-    canvas.__state = state;
-    canvas.__ctx = ctx;
-    canvas.__calls = state.calls;
-    canvas.__resetLog = () => {
-      state.calls.length = 0;
-      state.measureFonts.length = 0;
-    };
-    canvases.push(canvas);
-    return canvas;
-  };
-
-  const FakeOffscreenCanvas = function FakeOffscreenCanvas(width, height) {
-    createCount += 1;
-    if (singleton) {
-      if (shared === null) { shared = makeCanvas(width, height) }
-      return shared;
-    }
-    return makeCanvas(width, height);
-  };
-
-  const FakeDocument = {
-    createElement: (tag) => {
-      if (tag !== "canvas") { throw new Error(`unexpected element: ${tag}`) }
-      return makeCanvas(0, 0);
-    },
-  };
-
-  return {
-    FakeOffscreenCanvas,
-    FakeDocument,
-    canvases,
-    create: makeCanvas,
-    getCreateCount: () => createCount,
-    getImageDataCalls: () => getImageDataCalls,
-    resetImageDataCalls: () => { getImageDataCalls = 0 },
-    clearLogs: () => {
-      for (const canvas of canvases) { canvas.__resetLog() }
-    },
-  };
-};
-
-const withGlobals = async (values, fn) => {
-  const originals = new Map();
-  for (const [key, value] of Object.entries(values)) {
-    originals.set(key, {
-      has: Object.prototype.hasOwnProperty.call(globalThis, key),
-      value: globalThis[key],
-    });
-    if (value === undefined) { delete globalThis[key] }
-    else { globalThis[key] = value }
-  }
-  try {
-    return await fn();
-  } finally {
-    for (const [key, original] of originals) {
-      if (original.has) { globalThis[key] = original.value }
-      else { delete globalThis[key] }
-    }
-  }
-};
-
-const withFakeCanvas = (options, fn) => {
-  const env = makeFakeCanvasEnv(options);
-  return withGlobals(
-    { OffscreenCanvas: env.FakeOffscreenCanvas, document: env.FakeDocument },
-    () => fn(env),
-  );
-};
-
-const drawCalls = (canvas) => canvas.__calls.filter((call) => call.op === "fill" || call.op === "stroke");
+import { makeFakeCanvasEnv, withFakeCanvas, withGlobals, drawCalls } from "./fake-canvas.mjs";
 
 test("renderText: サイズ・フォント・描画順・maxWidth", async () => {
   await withFakeCanvas({}, (env) => {
@@ -609,5 +378,165 @@ test("canvas 使い回し: シングルトン生成は例外", async () => {
     const renderer = createRenderer();
     env.clearLogs();
     assert.throws(() => renderer.renderText("x", makeStyle()), /shared canvas|exam canvas/);
+  });
+});
+
+test("入力セマンティクス: トップレベル null は省略扱い / plain object 前提は strict", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer({ examCharacter: null, fallbackCanvasHeight: null });
+    env.clearLogs();
+    const canvas = renderer.renderText("x", makeStyle(), { canvas: null, fontResolution: null, sizeLimit: null });
+    assert.equal(canvas.height, 62, "null は既定値として扱われる(canvas も ephemeral)");
+
+    const Params = function Params() { this.examCharacter = "H" };
+    assert.throws(() => createRenderer(new Params()), /renderer params must be a plain object/);
+    assert.throws(() => renderer.renderText("x", makeStyle(), new Params()), /render options must be a plain object/);
+
+    const nullProtoOptions = Object.create(null);
+    assert.doesNotThrow(() => renderer.renderText("x", makeStyle(), nullProtoOptions));
+  });
+});
+
+test("renderText: 不正な CSS font は fontSize 10 でも例外(sentinel)", async () => {
+  await withFakeCanvas({ strictFont: true }, (env) => {
+    const renderer = createRenderer();
+    // fontResolution 14(padding 0.15 で fontSize 10)でも、metrics(60px) の検出に頼らず例外になる
+    const style = makeStyle({ fontWithoutSize: "{size}px serif", padding: 0.15 });
+    env.clearLogs();
+    assert.throws(
+      () => renderer.renderText("abc", style, { fontResolution: 14 }),
+      /invalid CSS font \(10pxpx serif\)/,
+    );
+  });
+});
+
+test("renderText: ink が無いゴミ測定は cache しない", async () => {
+  await withFakeCanvas({ inkTop: 1000 }, (env) => {
+    const renderer = createRenderer();
+    const style = makeStyle({ offsetYRatio: 0 });
+    env.clearLogs();
+    env.resetImageDataCalls();
+    renderer.renderText("a", style);
+    renderer.renderText("b", style);
+    assert.equal(env.getImageDataCalls(), 2);
+  });
+});
+
+test("renderText: metrics 計測の失敗時は出力 canvas を resize しない", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer();
+    const style = makeStyle();
+    // 先に描画して examCanvas(canvases[0])を生成してから own を作る
+    renderer.renderText("x", style, { fontResolution: 100 });
+    const own = env.create(2, 2);
+    own.width = 138;
+    renderer.clearMetricsCache();
+    env.setFailExamFill(true);
+    assert.throws(() => renderer.renderText("x", style, { canvas: own, fontResolution: 200 }), /exam fillText/);
+    assert.equal(own.width, 138, "metrics 失敗時は resize 前に例外になる");
+  });
+});
+
+test("canvas 生成: OffscreenCanvas コンストラクタ例外時は document 側へフォールバック", async () => {
+  const env = makeFakeCanvasEnv({});
+  const ThrowingOffscreenCanvas = function ThrowingOffscreenCanvas() { throw new Error("constructor unavailable") };
+  await withGlobals({ OffscreenCanvas: ThrowingOffscreenCanvas, document: env.FakeDocument }, () => {
+    const renderer = createRenderer();
+    const canvas = renderer.renderText("x", makeStyle());
+    assert.ok(drawCalls(canvas).length > 0);
+  });
+});
+
+test("renderText: shadow / lineWidth の優先順位チェーン", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer();
+    const run = (style) => drawCalls(renderer.renderText("abc", style, { fontResolution: 100 }));
+
+    // properties の値が使われる(mode 側が無い場合)
+    let calls = run(makeStyle({ properties: { shadowBlur: 5, lineWidth: 7 } }));
+    env.clearLogs();
+    assert.equal(calls[0].shadowBlur, 5);
+    assert.equal(calls[0].lineWidth, 7);
+
+    // mode 側の明示 0 が ?? で正しく勝つ
+    calls = run(makeStyle({
+      properties: { shadowBlur: 5, lineWidth: 7 },
+      fillProperties: { shadowBlur: 0 },
+      strokeProperties: { lineWidth: 0, shadowBlur: 3 },
+    }));
+    env.clearLogs();
+    const stroke = calls.find((call) => call.op === "stroke");
+    const fill = calls.find((call) => call.op === "fill");
+    assert.equal(stroke.lineWidth, 0);
+    assert.equal(stroke.shadowBlur, 3);
+    assert.equal(fill.shadowBlur, 0);
+
+    // どちらにも無い場合は ratio * fontSize へ落ちる(B-2 以降、undefined の mode 値は次段へ落ちる)
+    calls = run(makeStyle({ fillProperties: { shadowBlur: undefined } }));
+    env.clearLogs();
+    assert.ok(Math.abs(calls[0].shadowBlur - (1 / 32) * 75) < 1e-9);
+  });
+});
+
+test("renderText: sizeLimit 高さ律速 / trim × 最小サイズ", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer();
+    env.clearLogs();
+    const tall = renderer.renderText("x", makeStyle({ offsetYRatio: 0 }), { fontResolution: 200, sizeLimit: 100 });
+    assert.equal(tall.height, 100, "高さが律速になる場合は高さが上限にクランプされる");
+    assert.ok(tall.width < 100);
+    assert.equal(tall.width % 2, 0);
+
+    env.clearLogs();
+    const tiny = renderer.renderText("x", makeStyle({ padding: 0, trimOutermostPixels: true }), { fontResolution: 2, sizeLimit: 2 });
+    assert.equal(tiny.width, 2);
+    assert.equal(tiny.height, 2);
+    assert.equal(tiny.__calls.filter((call) => call.op === "clearRect").length, 5, "最小サイズでも trim は 4 辺をクリアする(全面消去)");
+  });
+});
+
+test("renderText: getContext 不在 / measureText 非有限の prod ガード", async () => {
+  await withFakeCanvas({}, () => {
+    const renderer = createRenderer();
+    assert.throws(() => renderer.renderText("x", makeStyle(), { canvas: {} }), /canvas\.getContext must be a function/);
+  });
+  await withFakeCanvas({ nanMeasure: true }, () => {
+    const renderer = createRenderer();
+    assert.throws(() => renderer.renderText("x", makeStyle()), /measureText returned an invalid width/);
+  });
+});
+
+test("canvas 使い回し: 前回の text 系 / smoothing 系 state が残らない", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer();
+    const firstStyle = makeStyle({
+      drawMode: "fill",
+      properties: {
+        fillStyle: "red",
+        letterSpacing: "5px",
+        filter: "blur(2px)",
+        globalCompositeOperation: "multiply",
+        imageSmoothingEnabled: false,
+        imageSmoothingQuality: "high",
+        lineDash: [3, 3],
+      },
+    });
+    const secondStyle = makeStyle({ drawMode: "fill" });
+    env.clearLogs();
+    const first = renderer.renderText("x", firstStyle);
+    const firstCall = drawCalls(first)[0];
+    assert.equal(firstCall.letterSpacing, "5px");
+    assert.equal(firstCall.imageSmoothingQuality, "high");
+    assert.deepEqual(first.__ctx.lineDash, [3, 3]);
+
+    env.clearLogs();
+    const second = renderer.renderText("x", secondStyle);
+    const secondCall = drawCalls(second)[0];
+    assert.equal(secondCall.letterSpacing, "0px");
+    assert.equal(secondCall.filter, "none");
+    assert.equal(secondCall.globalCompositeOperation, "source-over");
+    assert.equal(secondCall.imageSmoothingEnabled, true);
+    assert.equal(secondCall.imageSmoothingQuality, "low");
+    assert.deepEqual(second.__ctx.lineDash, []);
   });
 });

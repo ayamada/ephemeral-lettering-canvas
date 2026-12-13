@@ -1,5 +1,5 @@
 // main thread の playwright 実機テスト。
-// esbuild bundle 済みの /e2e/page-entry.js 経由で公開 API を読み込む。
+// rolldown bundle 済みの /e2e/page-entry.js 経由で公開 API を読み込む。
 import assert from "node:assert/strict";
 
 import { openTestPage } from "./browser-harness.mjs";
@@ -241,6 +241,20 @@ try {
   assert.equal(omitted.omittedStats.height, omitted.explicitStats.height, "省略時と makeStyle() で高さが一致する");
   assert.deepEqual(omitted.omittedStats.bbox, omitted.explicitStats.bbox, "省略時と makeStyle() で ink 位置が一致する");
   assert.equal(omitted.omittedStats.ink, omitted.explicitStats.ink, "省略時と makeStyle() で ink 量が一致する");
+
+  // 12. 改行 / タブは空白として扱われる(README の制約)
+  const whitespace = await page.evaluate(() => {
+    const renderer = e2e.createRenderer({ examCharacter: "H" });
+    const style = e2e.makeStyle({ fontWithoutSize: "sans-serif" });
+    const run = (text) => {
+      const canvas = new OffscreenCanvas(2, 2);
+      renderer.renderText(text, style, { canvas, fontResolution: 64 });
+      return { width: canvas.width, height: canvas.height, ink: e2e.stats(canvas).ink };
+    };
+    return { newline: run("a\nb"), space: run("a b"), tab: run("a\tb") };
+  });
+  assert.deepEqual(whitespace.newline, whitespace.space, "改行は空白として描画される");
+  assert.deepEqual(whitespace.tab, whitespace.space, "タブは空白として描画される");
 
   assert.deepEqual(errors, []);
   console.log(`OK: main thread (${base.width}x${base.height}, ink=${base.stats.ink}, html ink=${html.stats.ink}, trim=${trim.plain.edgeInk}->${trim.trimmed.edgeInk}, modes=${modes.fill.red}/${modes.stroke.blue}/${modes.both.red + modes.both.blue}, valign=${valign.top}/${valign.middle}/${valign.bottom}, sizeLimit=${limit.small.width}x${limit.small.height}, omitted ink=${omitted.omittedStats.ink})`);

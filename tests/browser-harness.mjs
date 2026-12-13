@@ -1,18 +1,18 @@
 // playwright 実機テストの共通ハーネス。
 //
-// - esbuild で page / worker entry をメモリ上へ bundle し、bare specifier を解決する
+// - rolldown で page / worker entry をメモリ上へ bundle し、bare specifier を解決する
 // - import map は worker に適用されない為使わない
 // - `node:http` で page.html と生成済み bundle だけを 127.0.0.1 の一時ポートへ配信する
 // - chromium は playwright 同梱のものだけを使う
+// - rolldown は複数 entry の共有 module を別 chunk へ切り出す為、entry 以外も配信する
 
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { build } from "esbuild";
 import { chromium } from "playwright";
+import { rolldown } from "rolldown";
 
-const rootPath = fileURLToPath(new URL("../", import.meta.url));
 const pageHtmlUrl = new URL("./fixtures/page.html", import.meta.url);
 const pageEntryPath = fileURLToPath(new URL("./fixtures/page-entry.mjs", import.meta.url));
 const workerEntryPath = fileURLToPath(new URL("./fixtures/worker-entry.mjs", import.meta.url));
@@ -26,30 +26,31 @@ const assertBrowsersPath = () => {
 let bundlesPromise = null;
 const getBundles = () => {
   if (bundlesPromise === null) {
-    bundlesPromise = build({
-      absWorkingDir: rootPath,
-      entryPoints: {
-        "page-entry": pageEntryPath,
-        "worker-entry": workerEntryPath,
-      },
-      outdir: "/e2e",
-      entryNames: "[name]",
-      bundle: true,
-      write: false,
-      format: "esm",
-      platform: "browser",
-      target: "es2022",
-      define: { IS_DEV: "true", IS_PROD: "false" },
-      logLevel: "silent",
-      legalComments: "none",
-    }).then((result) => {
-      const files = new Map();
-      for (const file of result.outputFiles) {
-        const name = file.path.split("/").pop();
-        files.set(`/e2e/${name}`, file.contents);
+    bundlesPromise = (async () => {
+      const bundle = await rolldown({
+        input: {
+          "page-entry": pageEntryPath,
+          "worker-entry": workerEntryPath,
+        },
+        platform: "browser",
+        transform: { define: { IS_DEV: "true", IS_PROD: "false" } },
+        logLevel: "silent",
+      });
+      try {
+        const generated = await bundle.generate({
+          format: "esm",
+          dir: "/e2e",
+          entryFileNames: "[name].js",
+        });
+        const files = new Map();
+        for (const chunk of generated.output) {
+          files.set(`/e2e/${chunk.fileName}`, chunk.code);
+        }
+        return files;
+      } finally {
+        await bundle.close();
       }
-      return files;
-    });
+    })();
   }
   return bundlesPromise;
 };

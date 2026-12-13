@@ -9,18 +9,15 @@
 import * as IsDev from "@tir.jp/is-dev";
 import * as Style from "./lettering-style.mjs";
 
+// 62 = 64 - 2、2046 = 2048 - 2。上下左右 1px の padding 付きで texture atlas へ入れやすいよう、2 の冪から 2 引いたサイズを既定にする
 const defaultFontResolution = 62;
 const defaultSizeLimit = 2046;
-// 既定描画高さとは無関係な、メトリクス計測専用のサイズ
+// 既定描画高さとは無関係な、メトリクス計測専用のサイズ(数値が defaultFontResolution と同じなのは偶然か、由来は未確認)
 const metricsCanvasSize = 62;
 const metricsFontSize = metricsCanvasSize - 2;
 
 const renderOptionKeys = new Set(["canvas", "fontResolution", "sizeLimit"]);
 const rendererOptionKeys = new Set(["examCharacter", "fallbackCanvasHeight"]);
-
-const isPlainObject = (value) => (
-  value !== null && typeof value === "object" && !Array.isArray(value)
-);
 
 export const roundEven = (value) => Math.round(value / 2) * 2;
 
@@ -39,14 +36,6 @@ export const normalizeRenderOptions = (options, defaults) => {
   };
 };
 
-const devCheckParams = (params, knownKeys) => {
-  if (!IsDev.isDev) { return }
-  const invalids = Object.fromEntries(
-    Object.entries(params).filter(([key]) => !knownKeys.has(key)),
-  );
-  IsDev.assertOnlyValidParams(invalids);
-};
-
 // {size} は makeStyle() で高々 1 個に制限済み。無い場合は先頭へサイズを付与する
 const buildCssFont = (fontWithoutSize, fontSizePx) => {
   const size = `${fontSizePx}px`;
@@ -55,11 +44,18 @@ const buildCssFont = (fontWithoutSize, fontSizePx) => {
     : `${size} ${fontWithoutSize}`;
 };
 
-// Canvas 2D は不正な CSS font の代入を黙って無視する為、prod でも読み戻して確認する
+// Canvas 2D は不正な CSS font の代入を黙って無視する為、prod でも読み戻して確認する。
+// 先に sentinel フォントを代入しておく事で、不正な代入が無視された場合に「前回のフォント」と一致して
+// 検出をすり抜ける事態(例: fontSize が 10 で前回フォントも 10px)を防ぐ。
+// 正常時はサイズトークン(シリアライズ順でファミリ名より前に出る最初の px 数値)も照合する
+const invalidFontSentinel = "10px ephemeral-lettering-canvas-invalid-font";
 const setFont = (ctx, style, fontSize) => {
   const font = buildCssFont(style.fontWithoutSize, fontSize);
+  ctx.font = invalidFontSentinel;
   ctx.font = font;
-  if (!String(ctx.font).includes(`${fontSize}px`)) {
+  const readBack = String(ctx.font);
+  const sizeMatch = /(\d+)px/.exec(readBack);
+  if (readBack.includes("ephemeral-lettering-canvas-invalid-font") || !sizeMatch || Number(sizeMatch[1]) !== fontSize) {
     throw new Error(`${Style.errorPrefix} fontWithoutSize produced an invalid CSS font (${font})`);
   }
 };
@@ -75,6 +71,9 @@ const resetContext = (ctx) => {
   ctx.globalCompositeOperation = "source-over";
   ctx.filter = "none";
   ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "low";
+  ctx.fillStyle = "#000";
+  ctx.strokeStyle = "#000";
   ctx.lineWidth = 1;
   ctx.lineCap = "butt";
   ctx.lineJoin = "miter";
@@ -109,7 +108,11 @@ const get2dContext = (canvas) => {
 // DOM へ触るのは実際に canvas が必要になった時だけ
 const createCanvas = (width, height) => {
   if (typeof OffscreenCanvas === "function") {
-    return new OffscreenCanvas(width, height);
+    try {
+      return new OffscreenCanvas(width, height);
+    } catch {
+      // OffscreenCanvas が使えない環境では document 側へフォールバックする
+    }
   }
   if (typeof document !== "undefined" && typeof document.createElement === "function") {
     const canvas = document.createElement("canvas");
@@ -120,16 +123,20 @@ const createCanvas = (width, height) => {
   throw new Error(`${Style.errorPrefix} no 2D canvas implementation available`);
 };
 
-const determineX = {
-  left: (left) => left,
-  center: (left, right) => (left + right) / 2,
-  right: (left, right) => right,
-};
+// 通常オブジェクトだと align が "constructor" 等の継承キーで Object.prototype を引いてしまう為、prototype 無しの辞書にする
+const determineX = Object.assign(Object.create(null), {
+  left: (leftX) => leftX,
+  center: (leftX, rightX) => (leftX + rightX) / 2,
+  right: (leftX, rightX) => rightX,
+});
+
+// 指定高さに対するフォントサイズ。測定と描画で必ず同じ式を使う
+const fontSizeAt = (height, padding) => Math.max(1, Math.round(height - padding.top - padding.bottom));
 
 // 指定高さでのレイアウト。測定と描画を必ず同じ fontSize で行う
 const computeLayout = (ctx, text, style, height) => {
   const padding = Style.paddingPxAt(style.padding, height);
-  const fontSize = Math.max(1, Math.round(height - padding.top - padding.bottom));
+  const fontSize = fontSizeAt(height, padding);
   setFont(ctx, style, fontSize);
   const measuredWidth = ctx.measureText(text).width;
   if (!Number.isFinite(measuredWidth) || measuredWidth < 0) {
@@ -143,6 +150,11 @@ const computeLayout = (ctx, text, style, height) => {
   };
 };
 
+// 導出: 描画は textBaseline "middle" で行う。metrics は 60px フォントの中央を基準に、
+// インク上端の「フォントボックス上端からの余白」を topRatio、インク下端の「同下端からの余白」を bottomRatio、
+// その平均を middleRatio として符号付きで表す(-upper / font、lower / font、(lower - upper) / 2font)。
+// valign はそのインク境界を padding の内側(上端 / 中央 / 下端)に揃えるよう、基準線 middle の位置をずらす。
+// 例: top では「インク上端 = y - (0.5 + topRatio) * fontSize」を padding.top に一致させる。
 const resolveY = (style, metrics, fontSize, padding, height) => {
   const top = padding.top;
   const bottom = height - padding.bottom;
@@ -194,23 +206,14 @@ export const waitForFonts = async (fonts = globalThis.document?.fonts ?? globalT
 };
 
 export const createRenderer = (params = {}) => {
-  if (!isPlainObject(params)) {
-    throw new Error(`${Style.errorPrefix} renderer params must be a plain object`);
-  }
-  if (IsDev.isDev) {
-    devCheckParams(params, rendererOptionKeys);
-    IsDev.assert(params.examCharacter === undefined || typeof params.examCharacter === "string", "dev: examCharacter must be a string");
-    IsDev.assert(params.fallbackCanvasHeight === undefined || Number.isFinite(params.fallbackCanvasHeight), "dev: fallbackCanvasHeight must be finite");
-  }
+  IsDev.assert(Style.isPlainObject(params), "dev: renderer params must be a plain object");
+  Style.devCheckParams(params, rendererOptionKeys);
+  // トップレベルの null は undefined と同じ「省略」として扱う
+  IsDev.assert(params.examCharacter == null || (typeof params.examCharacter === "string" && [...params.examCharacter].length === 1 && !!params.examCharacter.trim()), "dev: examCharacter must be a single non-whitespace character");
+  IsDev.assert(params.fallbackCanvasHeight == null || (Number.isFinite(params.fallbackCanvasHeight) && params.fallbackCanvasHeight > 0), "dev: fallbackCanvasHeight must be a finite number > 0");
 
   const examCharacter = params.examCharacter ?? "鷹";
   const fallbackCanvasHeight = params.fallbackCanvasHeight ?? defaultFontResolution;
-  if (typeof examCharacter !== "string" || [...examCharacter].length !== 1 || !examCharacter.trim()) {
-    throw new Error(`${Style.errorPrefix} examCharacter must be a single non-whitespace character`);
-  }
-  if (!Number.isFinite(fallbackCanvasHeight) || fallbackCanvasHeight <= 0) {
-    throw new Error(`${Style.errorPrefix} fallbackCanvasHeight must be a finite number > 0`);
-  }
 
   const rendererDefaults = Object.freeze({
     fontResolution: Math.max(2, roundEven(fallbackCanvasHeight)),
@@ -230,18 +233,14 @@ export const createRenderer = (params = {}) => {
 
   const getRenderCanvas = (provided) => {
     const exam = getExamCanvas();
-    if (provided !== undefined) {
-      if (provided === exam) {
-        throw new Error(`${Style.errorPrefix} render canvas must not be the exam canvas`);
-      }
+    if (provided !== undefined && provided !== null) {
+      IsDev.assert(provided !== exam, "dev: render canvas must not be the exam canvas");
       return provided;
     }
     if (resultCanvas === null) {
       resultCanvas = createCanvas(2, 2);
     }
-    if (resultCanvas === exam) {
-      throw new Error(`${Style.errorPrefix} canvas factory returned a shared canvas`);
-    }
+    IsDev.assert(resultCanvas !== exam, "dev: canvas factory returned a shared canvas");
     return resultCanvas;
   };
 
@@ -297,6 +296,8 @@ export const createRenderer = (params = {}) => {
       ctx.restore();
     }
 
+    // ink が 1 行も無い場合は「測れた正常値」と区別し、cache しない(次回描画で再計測する)
+    if (firstRow < 0) { measurementFailed = true }
     const offset = (metricsCanvasSize - metricsFontSize) / 2;
     let upperMarginPx = 0;
     let lowerMarginPx = 0;
@@ -304,6 +305,7 @@ export const createRenderer = (params = {}) => {
       upperMarginPx = firstRow - offset;
       lowerMarginPx = (metricsCanvasSize - 1 - lastRow) - offset;
     }
+    // 符号規約は resolveY() の導出コメントを参照。middleRatio は topRatio と bottomRatio の平均
     const metrics = {
       topRatio: -upperMarginPx / metricsFontSize,
       middleRatio: (lowerMarginPx - upperMarginPx) / (2 * metricsFontSize),
@@ -318,21 +320,10 @@ export const createRenderer = (params = {}) => {
   const renderText = (text, styleArg, options = {}) => {
     // metricsCache のキーを安定させる為、undefined は検証より先に固定 style へ解決する
     const style = styleArg === undefined ? Style.fallbackStyle : styleArg;
-    if (IsDev.isDev) {
-      IsDev.assert(typeof text === "string", "dev: text must be a string");
-      IsDev.assert(Style.isStyle(style), "dev: style must be created by makeStyle()");
-      IsDev.assert(isPlainObject(options), "dev: render options must be a plain object");
-      devCheckParams(options, renderOptionKeys);
-    }
-    if (typeof text !== "string") {
-      throw new Error(`${Style.errorPrefix} text must be a string`);
-    }
-    if (!style || typeof style !== "object") {
-      throw new Error(`${Style.errorPrefix} style must be an object created by makeStyle()`);
-    }
-    if (!isPlainObject(options)) {
-      throw new Error(`${Style.errorPrefix} render options must be a plain object`);
-    }
+    IsDev.assert(typeof text === "string", "dev: text must be a string");
+    IsDev.assert(Style.isStyle(style), "dev: style must be created by makeStyle()");
+    IsDev.assert(Style.isPlainObject(options), "dev: render options must be a plain object");
+    Style.devCheckParams(options, renderOptionKeys);
 
     const { fontResolution, sizeLimit } = normalizeRenderOptions(options, rendererDefaults);
     const canvas = getRenderCanvas(options.canvas);
@@ -347,6 +338,9 @@ export const createRenderer = (params = {}) => {
     const finalHeight = Math.max(2, roundEven(design.height * scale));
     const finalWidth = Math.max(2, Math.min(sizeLimit, roundEven(design.width * scale)));
 
+    // metrics 計測の失敗で、resize 済みの出力 canvas が空のまま残らないよう先に取得しておく
+    const metrics = getMetrics(style);
+
     // 2) 毎回 resize して bitmap / context state をリセットし、全プロパティを再適用する
     canvas.width = finalWidth;
     canvas.height = finalHeight;
@@ -355,15 +349,13 @@ export const createRenderer = (params = {}) => {
     applyPropertiesToCtx(ctx, style.properties);
 
     const padding = Style.paddingPxAt(style.padding, finalHeight);
-    const fontSize = Math.max(1, Math.round(finalHeight - padding.top - padding.bottom));
+    const fontSize = fontSizeAt(finalHeight, padding);
     const innerWidth = finalWidth - padding.left - padding.right;
     const maxWidth = Math.max(1, Math.ceil(innerWidth));
     setFont(ctx, style, fontSize);
     ctx.textBaseline = "middle";
     const align = style.properties.textAlign ?? "center";
     ctx.textAlign = align;
-
-    const metrics = getMetrics(style);
     const x = Math.round(
       style.offsetXRatio * fontSize + determineX[align](padding.left, finalWidth - padding.right),
     );

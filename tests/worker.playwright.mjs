@@ -1,5 +1,5 @@
 // worker の playwright 実機テスト。
-// esbuild bundle 済みの /e2e/worker-entry.js を module worker として読み込む。
+// rolldown bundle 済みの /e2e/worker-entry.js を module worker として読み込む。
 import assert from "node:assert/strict";
 
 import { openTestPage } from "./browser-harness.mjs";

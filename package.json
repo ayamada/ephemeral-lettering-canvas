@@ -1,6 +1,6 @@
 {
   "name": "@tir.jp/ephemeral-lettering-canvas",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Text-to-canvas rendering, independent of WebGL / WebGPU.",
   "keywords": [
     "canvas",
@@ -12,14 +12,15 @@
     "offscreencanvas"
   ],
   "dependencies": {
-    "@tir.jp/is-dev": "^1.0.0"
+    "@tir.jp/is-dev": "^2.0.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.2",
-    "oxlint": "1.95.0",
-    "playwright": "1.65.1"
+    "oxlint": "1.97.0",
+    "playwright": "1.66.0",
+    "rolldown": "1.5.0"
   },
   "type": "module",
+  "sideEffects": false,
   "main": "./src/index.mjs",
   "module": "./src/index.mjs",
   "exports": {
@@ -35,6 +36,8 @@
     "lint": "oxlint .",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "PLAYWRIGHT_BROWSERS_PATH=$PWD/tmp/browsers sh -c 'node tests/renderer.playwright.mjs; r=$?; node tests/worker.playwright.mjs; w=$?; [ \"$r\" -eq 0 ] && [ \"$w\" -eq 0 ]'",
+    "benchmark": "PLAYWRIGHT_BROWSERS_PATH=$PWD/tmp/browsers node tests/benchmark.mjs",
+    "test:coverage": "node --experimental-test-coverage --test tests/*.test.mjs",
     "install:browsers": "PLAYWRIGHT_BROWSERS_PATH=$PWD/tmp/browsers playwright install chromium"
   },
   "author": "ayamada",

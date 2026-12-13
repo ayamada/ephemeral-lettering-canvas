@@ -70,6 +70,52 @@ test("makeStyle: 非 plain オブジェクトは参照のまま", () => {
   assert.equal(Object.isFrozen(gradient), false);
 });
 
+test("makeStyle: トップレベル null は省略扱い / ネスト側 undefined は既定値を維持する", () => {
+  const style = makeStyle({
+    fontWithoutSize: null,
+    useMaxWidth: null,
+    trimOutermostPixels: null,
+    padding: null,
+    valign: null,
+    drawMode: null,
+    lineWidthRatio: null,
+  });
+  assert.equal(style.fontWithoutSize, "serif");
+  assert.equal(style.useMaxWidth, true);
+  assert.equal(style.trimOutermostPixels, false);
+  assert.deepEqual(style.padding, { left: 2 / 16, top: 2 / 16, right: 2 / 16, bottom: 2 / 16 });
+  assert.equal(style.valign, "middle");
+  assert.equal(style.drawMode, "both");
+  assert.equal(style.lineWidthRatio, 2 / 16);
+
+  const withUndefined = makeStyle({
+    properties: { fillStyle: undefined },
+    fillProperties: { shadowBlur: undefined },
+    padding: { left: 0.1, top: undefined },
+  });
+  assert.equal(withUndefined.properties.fillStyle, "rgb(255 255 255 / 1)", "明示 undefined は既定値を消さない");
+  assert.equal("shadowBlur" in withUndefined.fillProperties, false);
+  assert.deepEqual(withUndefined.padding, { left: 0.1, top: 0, right: 0, bottom: 0 });
+});
+
+test("makeStyle: 循環参照は明示エラー / DAG な共有参照はコピーされる", () => {
+  const cyclic = {};
+  cyclic.self = cyclic;
+  assert.throws(() => makeStyle({ properties: { fillStyle: cyclic } }), /properties must not contain cyclic references/);
+
+  const shared = { gradientStops: [0, 1] };
+  const style = makeStyle({ properties: { fillStyle: shared, strokeStyle: shared } });
+  assert.deepEqual(style.properties.fillStyle, shared);
+  assert.notEqual(style.properties.fillStyle, style.properties.strokeStyle, "共有参照は枝ごとに別コピーになる");
+  assert.equal(Object.isFrozen(style.properties.fillStyle), true);
+});
+
+test("makeStyle: padding 経由の危険キーも拒否する", () => {
+  const withProto = JSON.parse('{"padding":{"__proto__":{"polluted":true}}}');
+  assert.throws(() => makeStyle(withProto), /padding\.__proto__ is not allowed/);
+  assert.equal({}.polluted, undefined);
+});
+
 test("paddingPxAt: 割合を高さ基準の px へ変換する", () => {
   const style = makeStyle({ padding: { left: 0.1, top: 0.2, right: 0, bottom: 0.05 } });
   assert.deepEqual(Style.paddingPxAt(style.padding, 200), { left: 20, top: 40, right: 0, bottom: 10 });

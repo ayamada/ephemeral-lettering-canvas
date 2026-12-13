@@ -9,8 +9,6 @@
 - 縦位置補正用の `examCanvas` は出力 canvas とは別に 1 個だけ保持する
 - 暗黙の利用前提は **CJK 向け**
 
-> **ステータス**: リリース済み (`1.0.0`)。現在のところ型定義 (`.d.ts`) は提供していません。
-
 ## インストール
 
 ```bash
@@ -35,13 +33,20 @@ const style = makeStyle({ fontWithoutSize: "bold {size} sans-serif" });
 const ephemeralCanvas = renderer.renderText("こんにちは", style, { fontResolution: 64 });
 
 // 明示時: 渡した canvas を偶数寸法へリサイズして描画し、同じオブジェクトを返す
-const ownCanvas = renderer.renderText("こんにちは", style, {
+const ownCanvas = renderer.renderText("Hello", style, {
     canvas: new OffscreenCanvas(2, 2),
     fontResolution: 64,
 });
+
+// 最短: 組み込みのstyleとデフォルトのオプションを使用し、使い回し canvas で返す
+const ephemeralCanvas2 = renderer.renderText("さようなら");
+// ephemeralCanvas === ephemeralCanvas2
 ```
 
-`ephemeralCanvas` は **同じ renderer の次の `renderText()` まで**有効です。内容を保持したい場合は `options.canvas` に自分の canvas を渡すか、ピクセルをコピーしてください。明示 canvas も呼び出し毎に寸法と内容が上書きされます。
+`ephemeralCanvas` は **同じ renderer の次の `renderText()` まで**有効です。
+(すぐにglコンテキスト等にアップロードして捨てるような用途を想定しています。)
+内容を保持したい場合は `options.canvas` に個別の canvas を渡してください。
+明示 canvas も呼び出し毎に寸法と内容が上書きされます。
 
 ## 公開 API
 
@@ -50,9 +55,10 @@ const ownCanvas = renderer.renderText("こんにちは", style, {
 | オプション | 既定値 | 説明 |
 | --- | --- | --- |
 | `examCharacter` | `"鷹"` | 縦位置補正に使う単一の非空白グリフ。CJK 向けの既定 |
-| `fallbackCanvasHeight` | `62` | `fontResolution` 省略時の設計高さ px(偶数へ正規化) |
+| `fallbackCanvasHeight` | `62` | `fontResolution` 省略時の設計高さ px(偶数へ正規化)。`62 = 64 - 2` は上下左右 1px の padding 付きで texture atlas へ入れやすいサイズ |
 
-戻り値は `{ renderText, clearMetricsCache }` です。`clearMetricsCache()` は style 単位のメトリクス cache を捨てます。フォントは最初の `renderText()` 前に読み込ませ、後からフォントが変わった場合はこのメソッドを呼んでください。
+戻り値は `{ renderText, clearMetricsCache }` です。
+フォントは最初の `renderText()` 前に読み込ませ、後からフォントが変わった場合は `clearMetricsCache()` を呼んでください(style 単位のメトリクス cache を捨てます)。
 
 ### `renderer.renderText(text, style?, options?) -> canvas`
 
@@ -62,17 +68,18 @@ const ownCanvas = renderer.renderText("こんにちは", style, {
 | --- | --- | --- |
 | `canvas` | 省略時は renderer 内部の 1 個 | 描画対象。渡すとその canvas をリサイズ・クリアして返す |
 | `fontResolution` | `fallbackCanvasHeight` | 設計時のキャンバス高さ px(偶数へ正規化)。`sizeLimit` 縮小が無ければ最終高さと一致 |
-| `sizeLimit` | `2046` | 1 辺の上限 px(**偶数かつ 2 以上の整数**)。超える場合は幅・高さに同じ縮小率を掛ける |
+| `sizeLimit` | `2046` | 1 辺の上限 px(**偶数かつ 2 以上の整数**)。`2046 = 2048 - 2` は padding 1px 付きで texture atlas へ入れやすいサイズ。超える場合は幅・高さに同じ縮小率を掛ける |
 
 幅・高さは常に偶数です。`canvas` を省略した場合、renderer は出力用 canvas を 1 個だけ遅延生成して使い回します。どちらの場合も計測用 `examCanvas` は別に 1 個だけ生成され、`measureMetrics()` で使い回されます。
 
-`style` を省略、または `undefined` を渡すと、`makeStyle()` と同じ既定値を持つ固定 `fallbackStyle` を適用します。`options` は第三引数のままなので、`renderText(text, undefined, { fontResolution: 64 })` のように渡してください。`null` は常に例外です。`makeStyle()` 由来でないオブジェクトは dev で拒否され、prod では呼び出し側が正常な引数を保証してください。
-
-省略時も metrics は `fallbackStyle` をキーに renderer 毎の `WeakMap` へ cache され、`clearMetricsCache()` で無効化できます。
+`style` を省略、または `undefined` を渡すと、`makeStyle()` と同じ既定値を持つ固定 `fallbackStyle` を適用します。
+`options` は第三引数のままなので、`renderText(text, undefined, { fontResolution: 64 })` のように渡してください。
+`null` も含め、`makeStyle()` 由来でないオブジェクトは dev で拒否されます。prod では入力検証を行わないため、通常は固定値の `style` / `options` を渡す前提です。外部入力など動的な値を渡す場合は呼び出し元で検証してください。なお `createRenderer()` / `makeStyle()` / `renderText()` の各オプションにおけるトップレベルの `null` は省略(既定値)とみなされ、`properties` 等ネスト側の `undefined` は既定値を維持します。
+`style` は可能な限り使い回すようにしてください(内部でメトリクス情報のキャッシュ判定に用いられます)。
 
 ### `makeStyle(params?)`
 
-`params` は既定値へ merge され、freeze 済みの style を返します。描画側が管理する予約キー、未知キー、`__proto__` / `constructor` / `prototype` は拒否されます。`CanvasGradient` 等非 plain オブジェクトは参照のまま保持します。
+`params` は既定値へ merge され、freeze 済みの style を返します。描画側が管理する予約キーと未知キーは dev で拒否されます。`__proto__` / `constructor` / `prototype` は prod でも拒否されます。`CanvasGradient` 等非 plain オブジェクトは参照のまま保持します。
 
 | キー | 既定値 | 説明 |
 | --- | --- | --- |
@@ -92,31 +99,13 @@ const ownCanvas = renderer.renderText("こんにちは", style, {
 | `offsetXRatio` | `0` | 横方向の微調整(× `fontSize`) |
 | `offsetYRatio` | `-1 / 32` | 縦方向の微調整(× `fontSize`) |
 
-`properties` の既定値は `textAlign: "center"` / `fillStyle: "rgb(255 255 255 / 1)"` / `strokeStyle: "rgb(0 0 0 / 0.2)"` / `miterLimit: 2` / `shadowColor: "rgb(0 0 0 / 0.8)"` です。`font` / `textBaseline` / `valign`、および mode 側の `textAlign` は予約です。
+`properties` の既定値は `textAlign: "center"` / `fillStyle: "rgb(255 255 255 / 1)"` / `strokeStyle: "rgb(0 0 0 / 0.2)"` / `miterLimit: 2` / `shadowColor: "rgb(0 0 0 / 0.8)"` です。`font` / `textBaseline` / `valign`、および mode 側の `textAlign` は予約です。`properties` 等には標準の `CanvasRenderingContext2D` プロパティだけを指定してください(非標準のキーは context 上に残る場合があります)。
 
 不正な CSS font は Canvas 2D が代入を黙って無視する為、`ctx.font` を読み戻して例外にします。
 
 ### `waitForFonts(fonts?)`
 
 `document.fonts` / worker の `self.fonts` の `ready` を待ちます。`fonts.status === "loaded"` の場合は待たずに返ります(Chromium worker で `ready` が解決しない事への回避策)。フォントが無い環境では何もしません。
-
-## prod ビルドと `@tir.jp/is-dev`
-
-開発時の入力検証には `@tir.jp/is-dev` を使い、`if (IsDev.isDev) { ... }` ブロックへ閉じ込めています。prod では詳細な型・キー検証が除去される前提の為、**呼び出し側は正常な引数を保証してください**。以下は prod にも残る必須ガードです。
-
-- `getContext("2d")` / `ctx.font` 読み戻し / `measureText()` の有限性
-- `examCanvas` と出力 canvas の同一化防止
-- 危険キーの拒否、偶数寸法、`sizeLimit` の偶数整数制約
-- 再利用時の resize / `clearRect` / context state 再適用
-
-DCE は利用側 bundler が `IS_DEV` / `IS_PROD` を define した時にのみ成立します。`NODE_ENV` だけでは効きません。esbuild では **両方**を定義して下さい。
-
-```bash
-esbuild app.mjs --bundle --minify \
-    --define:IS_DEV=false --define:IS_PROD=true
-```
-
-`@tir.jp/is-dev` は `typeof IS_DEV` / `typeof IS_PROD` を経由する為、esbuild 1 パス目の minify で `if (!1) { ... }` が残る事があります。本パッケージの `tests/is-dev.test.mjs` は必要に応じて 2 パス目の `transform()` で除去を確認し、文字列が残る場合でも runtime no-op だけを検証します。
 
 ## 制約
 
@@ -134,11 +123,16 @@ esbuild app.mjs --bundle --minify \
 
 ## テスト
 
+- テスト実行には Node.js `^20.19 || >=22.12` が必要です(`rolldown` の native binding の制約。`dependencies` の実行時要件ではありません)。
+- 実機テストは Chromium のみで検証しています。
+
 ```bash
 npm test
 npm run lint
 npm run install:browsers # 初回のみ
 npm run test:browser
+npm run test:coverage # カバレッジ表示(任意)
+npm run benchmark # 描画スループット計測(任意、手動)
 npm pack --dry-run
 ```
 

@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.0.1 (2026-12-13)
+
+- dependencies のバージョン上げ。`@tir.jp/is-dev` v2 の `assertOnlyValidParams2` へ移行し、詳細な入力検証を prod 側の例外検査から裸の `IsDev.assert()`(dev 専用)へ寄せた。prod でも残るのは危険キー拒否、`getContext` / `ctx.font` 読み戻し / `measureText()` 有限性、`fontResolution` / `sizeLimit` の有限・偶数チェックのみ。公開 API は不変。
+- テスト用 bundler を `rolldown` へ移行した(`tests/is-dev.test.mjs` / `tests/browser-harness.mjs`)。prod bundle の DCE 確認は rolldown の 1 パスで足りる為、2 パス目の `transform()` と文字列 assertion のスキップを削除した。公開 API の変更は無い。
+- リリース前リファクタリング。循環参照の明示エラー化、`determineX` の継承参照対策、`setFont` 読み戻し判定の sentinel 化、ink 無し metrics を cache しない処理、`OffscreenCanvas` コンストラクタ例外時の `document` フォールバック、トップレベル `null` の省略扱いとネスト側 `undefined` の既定値維持、plain 判定と未知キー検査の共通化、metrics 取得の resize 前倒し、`resetContext()` への `fillStyle` / `strokeStyle` / `imageSmoothingQuality` 追加。あわせて unit テストを拡充し、benchmark と coverage 計測を追加した。公開 API は不変(端の挙動のみ)。
+
 ## 1.0.0 (2026-11-26)
 
 - 初回リリース。version を `1.0.0` へ確定し、`package.json` へ公開リポジトリ / homepage / Issues のメタデータを追加。README のステータスをリリース済みへ更新。

@@ -3,8 +3,8 @@
 // - `makeStyle()` の戻り値だけを renderer へ渡す
 // - `style` 省略時用に `makeStyle()` 由来の固定 `fallbackStyle` を 1 個だけ保持する
 // - CanvasGradient 等の非 plain オブジェクトは参照のまま保持する
-// - 詳細な入力検証は `@tir.jp/is-dev` の dev ブロックへ閉じ込める
-// - 破壊的なキーと壊れた値だけは prod にも残す通常チェックで拒否する
+// - 詳細な入力検証は `@tir.jp/is-dev` の `IsDev.assert()` / `IsDev.assertOnlyValidParams2()` へ寄せる(dev 専用)
+// - 破壊的なキーだけは prod にも残す通常チェックで拒否する
 
 import * as IsDev from "@tir.jp/is-dev";
 
@@ -71,10 +71,16 @@ const defaultStyle = {
 
 const styleRegistry = new WeakSet();
 
-const isPlainObject = (value) => {
+// plain object の判定は style / renderer / options で共通化する(lettering.mjs からも使う)
+export const isPlainObject = (value) => {
   if (value === null || typeof value !== "object" || Array.isArray(value)) { return false }
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+};
+
+// 未知キー検査の共通ヘルパー(lettering.mjs からも使う)
+export const devCheckParams = (params, knownKeys) => {
+  IsDev.assertOnlyValidParams2(params, [...knownKeys]);
 };
 
 const fail = (message) => {
@@ -85,21 +91,30 @@ const fail = (message) => {
 export const safeEntries = (value, label) => {
   if (value === undefined) { return [] }
   if (!isPlainObject(value)) { fail(`${label} must be a plain object`) }
-  const entries = [];
-  for (const [key, child] of Object.entries(value)) {
+  const entries = Object.entries(value);
+  for (const [key] of entries) {
     if (DANGEROUS_KEYS.has(key)) { fail(`${label}.${key} is not allowed`) }
-    entries.push([key, child]);
   }
   return entries;
 };
 
-const copyValue = (value, label) => {
-  if (Array.isArray(value)) { return Object.freeze(value.map((child) => copyValue(child, label))) }
+// `seen` は再帰中の経路だけを保持する。完了した枝は外す為、DAG な共有参照は循環と誤認しない
+const copyValue = (value, label, seen = new Set()) => {
+  if (Array.isArray(value)) {
+    if (seen.has(value)) { fail(`${label} must not contain cyclic references`) }
+    seen.add(value);
+    const copy = Object.freeze(value.map((child) => copyValue(child, label, seen)));
+    seen.delete(value);
+    return copy;
+  }
   if (isPlainObject(value)) {
+    if (seen.has(value)) { fail(`${label} must not contain cyclic references`) }
+    seen.add(value);
     const copy = {};
     for (const [key, child] of safeEntries(value, label)) {
-      copy[key] = copyValue(child, label);
+      copy[key] = copyValue(child, label, seen);
     }
+    seen.delete(value);
     return Object.freeze(copy);
   }
   return value;
@@ -110,49 +125,46 @@ const mergeProperties = (base, params, label) => {
   for (const [key, value] of Object.entries(base)) {
     result[key] = copyValue(value, label);
   }
+  // 明示的な undefined は欠落と同義とし、既定値を維持する
   for (const [key, value] of safeEntries(params, label)) {
-    result[key] = copyValue(value, label);
+    if (value !== undefined) { result[key] = copyValue(value, label) }
   }
   return Object.freeze(result);
 };
 
 const normalizePadding = (padding) => {
   if (typeof padding === "number") {
-    if (!Number.isFinite(padding) || padding < 0 || padding >= 0.5) { fail("padding must be a finite number >= 0 and < 0.5") }
+    IsDev.assert(Number.isFinite(padding) && padding >= 0 && padding < 0.5, "dev: padding must be a finite number >= 0 and < 0.5");
     return Object.freeze({ left: padding, top: padding, right: padding, bottom: padding });
   }
-  if (!isPlainObject(padding)) { fail("padding must be a number or a plain object") }
+  IsDev.assert(isPlainObject(padding), "dev: padding must be a number or a plain object");
   const result = { left: 0, top: 0, right: 0, bottom: 0 };
   for (const [key, value] of safeEntries(padding, "padding")) {
-    if (!PADDING_KEYS.has(key)) { fail(`padding.${key} is not allowed`) }
-    if (!Number.isFinite(value) || value < 0 || value >= 0.5) { fail(`padding.${key} must be a finite number >= 0 and < 0.5`) }
-    result[key] = value;
+    if (value === undefined) { continue }
+    IsDev.assert(PADDING_KEYS.has(key), `dev: padding.${key} is not allowed`);
+    IsDev.assert(Number.isFinite(value) && value >= 0 && value < 0.5, `dev: padding.${key} must be a finite number >= 0 and < 0.5`);
+    if (PADDING_KEYS.has(key)) { result[key] = value }
   }
-  if (result.left + result.right >= 1) { fail("padding.left + padding.right must be < 1") }
-  if (result.top + result.bottom >= 1) { fail("padding.top + padding.bottom must be < 1") }
   return Object.freeze(result);
 };
 
-const devCheckParams = (params) => {
-  if (!IsDev.isDev) { return }
-  const invalids = Object.fromEntries(
-    Object.entries(params).filter(([key]) => !STYLE_KEYS.has(key)),
-  );
-  IsDev.assertOnlyValidParams(invalids);
-  IsDev.assert(params.fontWithoutSize === undefined || typeof params.fontWithoutSize === "string", "dev: fontWithoutSize must be a string");
-  IsDev.assert(params.useMaxWidth === undefined || typeof params.useMaxWidth === "boolean", "dev: useMaxWidth must be a boolean");
-  IsDev.assert(params.trimOutermostPixels === undefined || typeof params.trimOutermostPixels === "boolean", "dev: trimOutermostPixels must be a boolean");
+const devCheckStyleParams = (params) => {
+  devCheckParams(params, STYLE_KEYS);
+  // トップレベルの null は undefined と同じ「省略」として扱い、?? による既定値化と揃える
+  IsDev.assert(params.fontWithoutSize == null || (typeof params.fontWithoutSize === "string" && !!params.fontWithoutSize.trim()), "dev: fontWithoutSize must be a non-empty string");
+  IsDev.assert(params.useMaxWidth == null || typeof params.useMaxWidth === "boolean", "dev: useMaxWidth must be a boolean");
+  IsDev.assert(params.trimOutermostPixels == null || typeof params.trimOutermostPixels === "boolean", "dev: trimOutermostPixels must be a boolean");
 };
 
 const checkReserved = (properties, reserved, label) => {
   for (const [key] of safeEntries(properties, label)) {
-    if (reserved.has(key)) { fail(`${label}.${key} is managed by the renderer`) }
+    IsDev.assert(!reserved.has(key), `dev: ${label}.${key} is managed by the renderer`);
   }
 };
 
 export const makeStyle = (params = {}) => {
-  if (!isPlainObject(params)) { fail("style params must be a plain object") }
-  devCheckParams(params);
+  IsDev.assert(isPlainObject(params), "dev: style params must be a plain object");
+  devCheckStyleParams(params);
 
   const merged = {};
   for (const key of STYLE_KEYS) {
@@ -162,25 +174,20 @@ export const makeStyle = (params = {}) => {
   merged.fillProperties = mergeProperties({}, params.fillProperties, "fillProperties");
   merged.strokeProperties = mergeProperties({}, params.strokeProperties, "strokeProperties");
 
-  if (typeof merged.fontWithoutSize !== "string" || !merged.fontWithoutSize.trim()) { fail("fontWithoutSize must be a non-empty string") }
-  if (FONT_SIZE_TOKEN.test(merged.fontWithoutSize.replaceAll("{size}", ""))) { fail("fontWithoutSize must not contain a font size; use {size}") }
-  if ((merged.fontWithoutSize.match(/\{size\}/g) ?? []).length > 1) { fail("fontWithoutSize must contain at most one {size}") }
+  IsDev.assert(typeof merged.fontWithoutSize !== "string" || !FONT_SIZE_TOKEN.test(merged.fontWithoutSize.replaceAll("{size}", "")), "dev: fontWithoutSize must not contain a font size; use {size}");
+  IsDev.assert(typeof merged.fontWithoutSize !== "string" || (merged.fontWithoutSize.match(/\{size\}/g) ?? []).length <= 1, "dev: fontWithoutSize must contain at most one {size}");
 
   checkReserved(merged.properties, PROPERTY_RESERVED_KEYS, "properties");
   checkReserved(merged.fillProperties, SUB_PROPERTY_RESERVED_KEYS, "fillProperties");
   checkReserved(merged.strokeProperties, SUB_PROPERTY_RESERVED_KEYS, "strokeProperties");
-  if (merged.properties.textAlign !== undefined && !TEXT_ALIGNS.has(merged.properties.textAlign)) {
-    fail("properties.textAlign must be left, center, or right");
-  }
-  if (!VALIGNS.has(merged.valign)) { fail("valign must be top, middle, or bottom") }
-  if (!DRAW_MODES.has(merged.drawMode)) { fail("drawMode must be both, fill, or stroke") }
-  if (typeof merged.useMaxWidth !== "boolean") { fail("useMaxWidth must be a boolean") }
-  if (typeof merged.trimOutermostPixels !== "boolean") { fail("trimOutermostPixels must be a boolean") }
+  IsDev.assert(merged.properties.textAlign === undefined || TEXT_ALIGNS.has(merged.properties.textAlign), "dev: properties.textAlign must be left, center, or right");
+  IsDev.assert(VALIGNS.has(merged.valign), "dev: valign must be top, middle, or bottom");
+  IsDev.assert(DRAW_MODES.has(merged.drawMode), "dev: drawMode must be both, fill, or stroke");
   for (const key of RATIO_KEYS) {
-    if (!Number.isFinite(merged[key])) { fail(`${key} must be a finite number`) }
+    IsDev.assert(Number.isFinite(merged[key]), `dev: ${key} must be a finite number`);
   }
-  if (merged.lineWidthRatio < 0) { fail("lineWidthRatio must be >= 0") }
-  if (merged.shadowBlurRatio < 0) { fail("shadowBlurRatio must be >= 0") }
+  IsDev.assert(merged.lineWidthRatio >= 0, "dev: lineWidthRatio must be >= 0");
+  IsDev.assert(merged.shadowBlurRatio >= 0, "dev: shadowBlurRatio must be >= 0");
 
   const style = Object.freeze({ ...merged, padding: normalizePadding(merged.padding) });
   styleRegistry.add(style);

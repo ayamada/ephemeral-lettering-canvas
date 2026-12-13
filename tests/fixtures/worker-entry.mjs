@@ -1,4 +1,4 @@
-// worker 側の実機テストエントリ。esbuild で bundle して /e2e/worker-entry.js として配信する。
+// worker 側の実機テストエントリ。rolldown で bundle して /e2e/worker-entry.js として配信する。
 import * as Api from "../../src/index.mjs";
 import { stats } from "./pixel-stats.mjs";
 
