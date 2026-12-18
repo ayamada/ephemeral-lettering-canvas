@@ -256,6 +256,36 @@ try {
   assert.deepEqual(whitespace.newline, whitespace.space, "改行は空白として描画される");
   assert.deepEqual(whitespace.tab, whitespace.space, "タブは空白として描画される");
 
+  // 13. 同一 renderer で異なる style を複数描画しても willReadFrequently の警告が出ない。
+  // examCanvas への getImageData が style 毎に 1 回ずつ増える為、属性なしでは 2 回目で Chromium が警告する。
+  // 警告はページ単位で 1 回までしか出ない為、検証は新規ページで単独に行う
+  const readbackProbe = await context.newPage();
+  const readbackWarnings = [];
+  readbackProbe.on("console", (message) => {
+    if (message.type() === "warning" && message.text().includes("willReadFrequently")) {
+      readbackWarnings.push(message.text());
+    }
+  });
+  try {
+    await readbackProbe.goto(`${origin}/tests/fixtures/page.html`);
+    await readbackProbe.waitForFunction(() => globalThis.e2e !== undefined, null, { timeout: 5000 });
+    await readbackProbe.evaluate(() => {
+      const renderer = e2e.createRenderer({ examCharacter: "H" });
+      for (const fontWithoutSize of ["sans-serif", "serif", "monospace"]) {
+        const canvas = new OffscreenCanvas(2, 2);
+        renderer.renderText("Hello", e2e.makeStyle({ fontWithoutSize }), { canvas, fontResolution: 64 });
+      }
+    });
+    await readbackProbe.waitForTimeout(100);
+  } finally {
+    await readbackProbe.close();
+  }
+  assert.equal(
+    readbackWarnings.length,
+    0,
+    `willReadFrequently の警告が出てはいけない (${readbackWarnings.join(" / ")})`,
+  );
+
   assert.deepEqual(errors, []);
   console.log(`OK: main thread (${base.width}x${base.height}, ink=${base.stats.ink}, html ink=${html.stats.ink}, trim=${trim.plain.edgeInk}->${trim.trimmed.edgeInk}, modes=${modes.fill.red}/${modes.stroke.blue}/${modes.both.red + modes.both.blue}, valign=${valign.top}/${valign.middle}/${valign.bottom}, sizeLimit=${limit.small.width}x${limit.small.height}, omitted ink=${omitted.omittedStats.ink})`);
 } finally {

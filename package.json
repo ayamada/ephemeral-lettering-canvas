@@ -1,6 +1,6 @@
 {
   "name": "@tir.jp/ephemeral-lettering-canvas",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Text-to-canvas rendering, independent of WebGL / WebGPU.",
   "keywords": [
     "canvas",
@@ -12,12 +12,12 @@
     "offscreencanvas"
   ],
   "dependencies": {
-    "@tir.jp/is-dev": "^2.0.1"
+    "@tir.jp/is-dev": "^2.0.2"
   },
   "devDependencies": {
-    "oxlint": "1.97.0",
-    "playwright": "1.66.0",
-    "rolldown": "1.5.0"
+    "oxlint": "1.98.0",
+    "playwright": "1.66.1",
+    "rolldown": "1.5.1"
   },
   "type": "module",
   "sideEffects": false,

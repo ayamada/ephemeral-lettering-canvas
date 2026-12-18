@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 1.0.2 (2026-12-18)
+
+- メトリクス計測用 canvas(`examCanvas`)の 2D context へ `willReadFrequently: true` を付けるよう変更した。`examCanvas` は renderer 毎に使い回され、異なる `style` を使うたびに `getImageData` による読み戻しが 1 回ずつ増える為、属性なしでは 2 回目以降で Chromium が `Canvas2D: Multiple readback operations using getImageData are faster with the willReadFrequently attribute set to true` の警告を出す問題を修正した。描画用 canvas は `getImageData` で読み戻さない為、属性は付けていない(CPU-backed 化の無駄を避ける)。公開 API は不変。
+
 ## 1.0.1 (2026-12-13)
 
 - dependencies のバージョン上げ。`@tir.jp/is-dev` v2 の `assertOnlyValidParams2` へ移行し、詳細な入力検証を prod 側の例外検査から裸の `IsDev.assert()`(dev 専用)へ寄せた。prod でも残るのは危険キー拒否、`getContext` / `ctx.font` 読み戻し / `measureText()` 有限性、`fontResolution` / `sizeLimit` の有限・偶数チェックのみ。公開 API は不変。

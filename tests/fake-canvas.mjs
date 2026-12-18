@@ -54,6 +54,7 @@ export const makeFakeCanvasEnv = ({
       height: initialHeight,
       calls: [],
       measureFonts: [],
+      getContextCalls: [],
     };
     let fontValue = "10px sans-serif";
     const ctx = {
@@ -179,13 +180,18 @@ export const makeFakeCanvasEnv = ({
         },
       },
     });
-    canvas.getContext = (type) => (type === "2d" ? ctx : null);
+    canvas.getContext = (type, attributes) => {
+      state.getContextCalls.push({ type, attributes });
+      return type === "2d" ? ctx : null;
+    };
     canvas.__state = state;
     canvas.__ctx = ctx;
     canvas.__calls = state.calls;
+    canvas.__getContextCalls = state.getContextCalls;
     canvas.__resetLog = () => {
       state.calls.length = 0;
       state.measureFonts.length = 0;
+      state.getContextCalls.length = 0;
     };
     canvases.push(canvas);
     return canvas;

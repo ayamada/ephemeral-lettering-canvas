@@ -96,11 +96,11 @@ const resetContext = (ctx) => {
   if (typeof ctx.setLineDash === "function") { ctx.setLineDash([]) }
 };
 
-const get2dContext = (canvas) => {
+const get2dContext = (canvas, attributes) => {
   if (typeof canvas?.getContext !== "function") {
     throw new Error(`${Style.errorPrefix} canvas.getContext must be a function`);
   }
-  const ctx = canvas.getContext("2d");
+  const ctx = attributes === undefined ? canvas.getContext("2d") : canvas.getContext("2d", attributes);
   if (!ctx) { throw new Error(`${Style.errorPrefix} failed to get a 2D canvas context`) }
   return ctx;
 };
@@ -249,7 +249,9 @@ export const createRenderer = (params = {}) => {
     const canvas = getExamCanvas();
     canvas.width = metricsCanvasSize;
     canvas.height = metricsCanvasSize;
-    const ctx = get2dContext(canvas);
+    // examCanvas は使い回され style 毎に getImageData で読み戻す為、属性なしだと
+    // Chromium が 2 回目以降で willReadFrequently の警告を出す。描画用 canvas は読み戻さない為付けない
+    const ctx = get2dContext(canvas, { willReadFrequently: true });
     resetContext(ctx);
     ctx.save();
     let measurementFailed = false;

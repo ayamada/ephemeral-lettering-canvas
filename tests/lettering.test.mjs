@@ -143,6 +143,34 @@ test("renderText: valign / metrics cache / getImageData 失敗", async () => {
   });
 });
 
+test("renderText: examCanvas の context のみ willReadFrequently を付ける", async () => {
+  await withFakeCanvas({}, (env) => {
+    const renderer = createRenderer();
+    // 異なる style を 2 回描画すると examCanvas への getImageData が 2 回になる
+    renderer.renderText("a", makeStyle({ fontWithoutSize: "sans-serif" }));
+    renderer.renderText("b", makeStyle({ fontWithoutSize: "serif" }));
+    const examCanvas = env.canvases[0];
+    const resultCanvas = env.canvases[1];
+    assert.ok(examCanvas.__getContextCalls.length >= 2, "examCanvas の context を複数回取得する");
+    assert.ok(
+      examCanvas.__getContextCalls.every((call) => call.attributes?.willReadFrequently === true),
+      "examCanvas には willReadFrequently: true を付ける",
+    );
+    assert.ok(
+      resultCanvas.__getContextCalls.every((call) => call.attributes?.willReadFrequently !== true),
+      "描画用 canvas には willReadFrequently を付けない",
+    );
+
+    // 明示 canvas でも同様(描画用には付けない)
+    const explicitCanvas = env.create(2, 2);
+    renderer.renderText("c", makeStyle({ fontWithoutSize: "monospace" }), { canvas: explicitCanvas });
+    assert.ok(
+      explicitCanvas.__getContextCalls.every((call) => call.attributes?.willReadFrequently !== true),
+      "明示 canvas には willReadFrequently を付けない",
+    );
+  });
+});
+
 test("renderText: style を書き換えない / 入力検証", async () => {
   await withFakeCanvas({}, (env) => {
     const renderer = createRenderer();
